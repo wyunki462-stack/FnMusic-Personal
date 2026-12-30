@@ -5544,7 +5544,10 @@ impl eframe::App for MusicApp {
         }
         if !ctx.wants_keyboard_input()
             && self.queue.current().is_some()
-            && ctx.input(|input| input.key_pressed(egui::Key::Space))
+            && (ctx.input(|input| input.key_pressed(egui::Key::Space))
+                || ctx.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::CTRL, egui::Key::P)
+                }))
         {
             self.toggle_playing();
         }

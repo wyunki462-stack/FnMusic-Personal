@@ -23,7 +23,9 @@ use windows::{
     },
     Storage::Streams::{IRandomAccessStream, RandomAccessStreamReference},
     Win32::{
-        Foundation::{CloseHandle, E_OUTOFMEMORY, HANDLE, HWND, RECT, WAIT_OBJECT_0},
+        Foundation::{
+            CloseHandle, E_OUTOFMEMORY, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0, WPARAM,
+        },
         Graphics::{
             Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
             Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn},
@@ -38,7 +40,8 @@ use windows::{
                 },
             },
             Threading::{
-                CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
+                CreateEventW, EVENT_MODIFY_STATE, GetCurrentThreadId, OpenEventW, SetEvent,
+                WaitForSingleObject,
             },
             Variant::VT_LPWSTR,
             WinRT::{
@@ -48,14 +51,18 @@ use windows::{
         },
         UI::{
             HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::{
+                MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_P,
+            },
             Shell::{
                 FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, PropertiesSystem::IPropertyStore,
                 SHCreateMemStream, SHGetKnownFolderPath, SHStrDupW,
                 SetCurrentProcessExplicitAppUserModelID, ShellLink,
             },
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-                PostMessageW, WM_PAINT,
+                AllowSetForegroundWindow, GetMessageW, GetWindowRect, IsIconic, IsWindowVisible,
+                IsZoomed, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
+                WM_HOTKEY, WM_PAINT, WM_QUIT,
             },
         },
     },
@@ -233,6 +240,78 @@ impl Drop for BackgroundWake {
     }
 }
 
+// System-wide Ctrl+P handled on a dedicated message-loop thread, so playback can be
+// toggled while FnMusic sits in the tray or another window owns the keyboard focus.
+struct HotKey {
+    thread_id: u32,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HotKey {
+    const ID: i32 = 0x464E; // "FN"
+
+    fn new(send: mpsc::Sender<Command>, ctx: egui::Context) -> std::result::Result<Self, String> {
+        let (ready, registration) = mpsc::channel::<(std::result::Result<(), String>, u32)>();
+        let thread = std::thread::Builder::new()
+            .name("fnmusic-hotkey".into())
+            .spawn(move || {
+                if let Err(err) = unsafe {
+                    RegisterHotKey(None, Self::ID, MOD_CONTROL | MOD_NOREPEAT, VK_P.0 as u32)
+                } {
+                    let _ = ready.send((Err(err.message()), 0));
+                    return;
+                }
+                // Create this thread's message queue before the thread id is published,
+                // so the owner can always post WM_QUIT to stop the loop.
+                let mut message = MSG::default();
+                unsafe {
+                    let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+                }
+                let _ = ready.send((Ok(()), unsafe { GetCurrentThreadId() }));
+                loop {
+                    let mut message = MSG::default();
+                    // Blocks in the kernel until a hotkey or WM_QUIT arrives.
+                    if unsafe { GetMessageW(&mut message, None, 0, 0) }.0 <= 0 {
+                        break;
+                    }
+                    if message.message == WM_HOTKEY && message.wParam.0 == Self::ID as usize {
+                        let _ = send.send(Command::Toggle);
+                        ctx.request_repaint();
+                    }
+                }
+                unsafe {
+                    let _ = UnregisterHotKey(None, Self::ID);
+                }
+            })
+            .map_err(|err| err.to_string())?;
+        match registration.recv() {
+            Ok((Ok(()), thread_id)) => Ok(Self {
+                thread_id,
+                thread: Some(thread),
+            }),
+            Ok((Err(err), _)) => {
+                let _ = thread.join();
+                Err(err)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err("快捷键线程已退出".into())
+            }
+        }
+    }
+}
+
+impl Drop for HotKey {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            let _ = thread.join();
+        }
+    }
+}
+
 struct WindowCorners {
     hwnd: HWND,
     native: bool,
@@ -315,6 +394,7 @@ pub struct Desktop {
     background: CheckMenuItem,
     mini_player: CheckMenuItem,
     controls: Option<Controls>,
+    _hotkey: Option<HotKey>,
     receiver: mpsc::Receiver<Command>,
     last: Option<(Option<Track>, bool, bool, bool)>,
 }
@@ -418,6 +498,15 @@ impl Desktop {
                 wake.request_repaint();
             }
         }));
+        // In-app Ctrl+P fallback lives in app.rs; a global registration failure is
+        // reported as a notification instead of being silent.
+        let hotkey = match HotKey::new(send.clone(), ctx.clone()) {
+            Ok(hotkey) => Some(hotkey),
+            Err(err) => {
+                errors.push(format!("全局快捷键 Ctrl+P 不可用：{err}"));
+                None
+            }
+        };
         let controls = match Controls::new(hwnd, send, ctx) {
             Ok(controls) => Some(controls),
             Err(err) => {
@@ -436,6 +525,7 @@ impl Desktop {
                 background,
                 mini_player,
                 controls,
+                _hotkey: hotkey,
                 receiver,
                 last: None,
             },
