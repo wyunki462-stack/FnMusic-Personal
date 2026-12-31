@@ -9,8 +9,8 @@
 > 3. **滚动条优化**：加粗、提高对比度，并在列表右侧预留滚动条专属空隙，不再与每行末尾的「⋯」按钮重叠。
 > 4. **全局快捷键 Ctrl+P 暂停／播放**：全局注册 Ctrl+P（窗口在后台或最小化到托盘时也能用），应用内也支持 Ctrl+P 作为空格键的等效快捷键。
 > 5. `build.rs`：未安装 Windows SDK 的 `rc.exe` 时回退到 MinGW `windres` 编译图标资源，方便无 SDK 环境构建。
-6. **Wallpaper Engine 壁纸背景**：外观设置新增「背景壁纸（Wallpaper Engine）」，支持导入文件夹、切换、删除壁纸与列表滚动；基于本地修改的 apolline-scene 原生渲染 scene 场景，也支持 video 视频壁纸（视频播放依赖 PATH 中的 ffmpeg.exe 或 ffmpeg.cmd，可用 FNMUSIC_FFMPEG 指定路径）；支持开启动效开关、播放速度滑块和壁纸透明度滑块。
-7. **上一首逻辑**：无论当前播放进度在第几秒，点击上一首直接切到当前歌单的上一首；当前是第一首时跳到歌单最后一首（单曲循环下同样生效）。
+> 6. **Wallpaper Engine 壁纸背景**：外观设置新增「背景壁纸（Wallpaper Engine）」，支持导入文件夹、切换、删除壁纸与列表滚动；基于本地修改的 apolline-scene 原生渲染 scene 场景，也支持 video 视频壁纸（视频播放依赖 PATH 中的 ffmpeg.exe 或 ffmpeg.cmd，可用 FNMUSIC_FFMPEG 指定路径）；支持开启动效开关、播放速度滑块和壁纸透明度滑块。
+> 7. **上一首逻辑**：无论当前播放进度在第几秒，点击上一首直接切到当前歌单的上一首；当前是第一首时跳到歌单最后一首（单曲循环下同样生效）。
 >
 > 原项目版权归原作者所有；本修改版同样以 MIT License 发布，详见 [LICENSE](LICENSE)。
 
