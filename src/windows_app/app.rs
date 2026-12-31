@@ -221,6 +221,9 @@ pub struct MusicApp {
     preferences: Preferences,
     last_system_theme: Option<egui::Theme>,
     appearance_open: bool,
+    wallpaper: super::wallpaper::Wallpaper,
+    wallpaper_entries: Vec<super::wallpaper::WallpaperEntry>,
+    wallpaper_assets: Option<PathBuf>,
     switcher_open: bool,
     mini_player: mini_player::Window,
     failed_tracks: HashMap<String, FailedTrack>,
@@ -420,7 +423,79 @@ impl MusicApp {
         }
     }
 
-    fn appearance_window(&mut self, ctx: &egui::Context) {
+    fn refresh_wallpapers(&mut self) {
+        if self.wallpaper_assets.is_none() {
+            self.wallpaper_assets = super::wallpaper::find_wallpaper_engine_assets();
+        }
+        self.wallpaper_entries =
+            super::wallpaper::scan_wallpapers(&self.vault.wallpapers_dir());
+    }
+
+    fn pick_and_add_wallpaper(&mut self, ctx: &egui::Context) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("选择 Wallpaper Engine 壁纸文件夹")
+            .pick_folder()
+        {
+            self.import_wallpaper_path(folder, ctx);
+        }
+    }
+
+    fn import_wallpaper_path(&mut self, source: PathBuf, ctx: &egui::Context) {
+        if !source.is_dir() {
+            return;
+        }
+        if !source.join("project.json").is_file() {
+            self.notifications.error(
+                "无法添加壁纸",
+                "所选文件夹不是 Wallpaper Engine 壁纸文件夹",
+                "文件夹根目录缺少 project.json",
+                None,
+            );
+            return;
+        }
+        let wallpapers_dir = self.vault.wallpapers_dir();
+        if let Err(error) = std::fs::create_dir_all(&wallpapers_dir) {
+            self.notifications.error(
+                "添加壁纸失败",
+                "无法创建壁纸目录",
+                error.to_string(),
+                None,
+            );
+            return;
+        }
+        let source_canon =
+            std::fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
+        let dir_canon =
+            std::fs::canonicalize(&wallpapers_dir).unwrap_or_else(|_| wallpapers_dir.clone());
+        let name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "壁纸".to_owned());
+        let folder = if source_canon.parent() == Some(dir_canon.as_path()) {
+            name
+        } else {
+            let folder = unique_wallpaper_name(&wallpapers_dir, &name);
+            let dest = wallpapers_dir.join(&folder);
+            if let Err(error) = copy_wallpaper_dir(&source, &dest) {
+                let _ = std::fs::remove_dir_all(&dest);
+                self.notifications.error(
+                    "添加壁纸失败",
+                    "复制壁纸文件夹时出错",
+                    error.to_string(),
+                    None,
+                );
+                return;
+            }
+            folder
+        };
+        self.refresh_wallpapers();
+        self.preferences.wallpaper = folder;
+        self.save_preferences();
+        ctx.request_repaint();
+    }
+
+    fn appearance_window(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.appearance_open {
             return;
         }
@@ -428,6 +503,26 @@ impl MusicApp {
             self.appearance_open = false;
             return;
         }
+        let entries: Vec<(String, String, String)> = self
+            .wallpaper_entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.folder.clone(),
+                    entry.title.clone(),
+                    entry.kind.clone(),
+                )
+            })
+            .collect();
+        let wallpapers_dir = self.vault.wallpapers_dir();
+        let wallpaper_error = self.wallpaper.error().map(str::to_owned);
+        let wallpaper_warning = self.wallpaper.warning().map(str::to_owned);
+        let mut selected_wallpaper: Option<String> = None;
+        let mut open_wallpapers_dir = false;
+        let mut add_wallpaper_folder = false;
+        let mut refresh_wallpapers = false;
+        let mut delete_wallpaper = false;
+        let mut wallpaper_prefs_changed = false;
         let mut close = false;
         egui::Window::new("外观")
             .id(egui::Id::new("appearance-settings"))
@@ -436,7 +531,7 @@ impl MusicApp {
             .resizable(false)
             .movable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size(Vec2::new(536.0, 405.0))
+            .fixed_size(Vec2::new(600.0, 690.0))
             .frame(
                 Frame::window(&ctx.style())
                     .corner_radius(18)
@@ -463,7 +558,7 @@ impl MusicApp {
                     ui.add_space(5.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("外观").size(20.0).strong());
-                        ui.label(RichText::new("选择显示模式与主题色").size(12.0).weak());
+                        ui.label(RichText::new("选择显示模式、主题色与背景壁纸").size(12.0).weak());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         close = icons::small(ui, Icon::WindowClose, "关闭外观设置（Esc）", false)
@@ -541,6 +636,132 @@ impl MusicApp {
                             self.save_preferences();
                         }
                     });
+                ui.add_space(12.0);
+                ui.label(RichText::new("背景壁纸（Wallpaper Engine）").size(13.0).strong());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui.button("打开壁纸文件夹").clicked() {
+                        open_wallpapers_dir = true;
+                    }
+                    if ui.button("添加壁纸").clicked() {
+                        add_wallpaper_folder = true;
+                    }
+                    if ui.button("刷新列表").clicked() {
+                        refresh_wallpapers = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.preferences.wallpaper.is_empty(),
+                            egui::Button::new("删除壁纸"),
+                        )
+                        .clicked()
+                    {
+                        delete_wallpaper = true;
+                    }
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "把壁纸文件夹（例如 1）放到 {}",
+                        wallpapers_dir.display()
+                    ))
+                    .size(11.0)
+                    .weak(),
+                );
+                ui.add_space(4.0);
+                Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(74.0)
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                                    if ui
+                                        .selectable_label(
+                                            self.preferences.wallpaper.is_empty(),
+                                            "不使用",
+                                        )
+                                        .clicked()
+                                    {
+                                        selected_wallpaper = Some(String::new());
+                                    }
+                                    for (folder, title, kind) in &entries {
+                                        // Show the wallpaper's own title, not its numeric folder id.
+                                        let label = if !title.is_empty() {
+                                            title.clone()
+                                        } else if !kind.is_empty() {
+                                            kind.clone()
+                                        } else {
+                                            folder.clone()
+                                        };
+                                        if ui
+                                            .selectable_label(
+                                                self.preferences.wallpaper == *folder,
+                                                label,
+                                            )
+                                            .clicked()
+                                        {
+                                            selected_wallpaper = Some(folder.clone());
+                                        }
+                                    }
+                                    if entries.is_empty() {
+                                        ui.label(
+                                            RichText::new("目录里还没有壁纸文件夹")
+                                                .size(11.0)
+                                                .weak(),
+                                        );
+                                    }
+                                });
+                            });
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if ui
+                        .checkbox(&mut self.preferences.wallpaper_motion, "开启动效")
+                        .changed()
+                    {
+                        wallpaper_prefs_changed = true;
+                    }
+                    let slider = ui.add_enabled(
+                        self.preferences.wallpaper_motion,
+                        egui::Slider::new(&mut self.preferences.wallpaper_speed, 0.1..=3.0)
+                            .text("播放速度")
+                            .fixed_decimals(2)
+                            .suffix("x"),
+                    );
+                    if slider.changed() {
+                        wallpaper_prefs_changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let opacity = ui.add(
+                        egui::Slider::new(&mut self.preferences.wallpaper_opacity, 0.0..=1.0)
+                            .text("壁纸透明度")
+                            .custom_formatter(|value, _| format!("{:.0}%", value * 100.0)),
+                    );
+                    if opacity.changed() {
+                        wallpaper_prefs_changed = true;
+                    }
+                    ui.label(RichText::new("越小越淡，0% 隐藏").size(11.0).weak());
+                });
+                if let Some(error) = &wallpaper_error {
+                    ui.label(
+                        RichText::new(error.as_str())
+                            .size(11.0)
+                            .color(Color32::from_rgb(220, 90, 90)),
+                    );
+                }
+                if let Some(warning) = &wallpaper_warning {
+                    ui.label(
+                        RichText::new(warning.as_str())
+                            .size(11.0)
+                            .color(Color32::from_rgb(190, 128, 36)),
+                    );
+                }
                 ui.add_space(5.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
@@ -550,6 +771,59 @@ impl MusicApp {
                     );
                 });
             });
+        if open_wallpapers_dir {
+            let _ = super::wallpaper::open_folder(&wallpapers_dir);
+        }
+        if add_wallpaper_folder {
+            self.pick_and_add_wallpaper(ctx);
+        }
+        if refresh_wallpapers {
+            self.refresh_wallpapers();
+        }
+        if let Some(choice) = selected_wallpaper
+            && self.preferences.wallpaper != choice
+        {
+            self.preferences.wallpaper = choice;
+            self.save_preferences();
+            ctx.request_repaint();
+        }
+        if delete_wallpaper && !self.preferences.wallpaper.is_empty() {
+            let folder = self.preferences.wallpaper.clone();
+            let valid = !folder.contains(['/', '\\']) && folder != "." && folder != "..";
+            let path = wallpapers_dir.join(&folder);
+            if !valid || !path.is_dir() {
+                self.notifications.error(
+                    "删除壁纸失败",
+                    "找不到选中的壁纸文件夹",
+                    folder,
+                    None,
+                );
+            } else {
+                self.preferences.wallpaper.clear();
+                self.save_preferences();
+                self.wallpaper.unload(frame);
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => {
+                        self.refresh_wallpapers();
+                        ctx.request_repaint();
+                    }
+                    Err(error) => {
+                        self.preferences.wallpaper = folder;
+                        self.save_preferences();
+                        self.notifications.error(
+                            "删除壁纸失败",
+                            "无法删除壁纸文件夹",
+                            error.to_string(),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        if wallpaper_prefs_changed {
+            self.save_preferences();
+            ctx.request_repaint();
+        }
         if close {
             self.appearance_open = false;
         }
@@ -973,6 +1247,7 @@ impl MusicApp {
             {
                 ui.close_menu();
                 self.appearance_open = true;
+                self.refresh_wallpapers();
             }
             ui.separator();
             widgets::submenu(ui, Icon::Sparkles, "动画效果", |ui| {
@@ -1523,6 +1798,8 @@ impl MusicApp {
         let (send, receive) = mpsc::channel();
         let now = Instant::now();
         let preferences = vault.preferences();
+        let wallpaper_entries = super::wallpaper::scan_wallpapers(&vault.wallpapers_dir());
+        let wallpaper_assets = super::wallpaper::find_wallpaper_engine_assets();
         let mut app = Self {
             daily_cache: None,
             daily_day: daily::today(),
@@ -1536,6 +1813,9 @@ impl MusicApp {
             preferences: preferences.clone(),
             last_system_theme: None,
             appearance_open: false,
+            wallpaper: super::wallpaper::Wallpaper::default(),
+            wallpaper_entries,
+            wallpaper_assets,
             switcher_open: false,
             mini_player: mini_player::Window::default(),
             failed_tracks: HashMap::new(),
@@ -3397,11 +3677,45 @@ impl MusicApp {
         )
     }
 
-    fn sidebar_background(ctx: &egui::Context) -> Color32 {
-        super::motion::themed_color(
+    fn glass_color(
+        &self,
+        ctx: &egui::Context,
+        light: Color32,
+        dark: Color32,
+        _dark_alpha: u8,
+        _light_alpha: u8,
+    ) -> Color32 {
+        let color = super::motion::themed_color(ctx, light, dark);
+        if !self.wallpaper.visible() {
+            return color;
+        }
+        // No white veil over the wallpaper: match the desktop wallpaper colors exactly.
+        Color32::TRANSPARENT
+    }
+
+    fn main_panel_fill(&self, ctx: &egui::Context) -> Color32 {
+        let color = ctx.style().visuals.panel_fill;
+        if !self.wallpaper.visible() {
+            return color;
+        }
+        Color32::TRANSPARENT
+    }
+
+    fn side_panel_fill(&self, ctx: &egui::Context) -> Color32 {
+        let color = ctx.style().visuals.window_fill;
+        if !self.wallpaper.visible() {
+            return color;
+        }
+        Color32::TRANSPARENT
+    }
+
+    fn sidebar_background(&self, ctx: &egui::Context) -> Color32 {
+        self.glass_color(
             ctx,
             Color32::from_rgb(244, 243, 245),
             Color32::from_rgb(31, 31, 36),
+            3,
+            3,
         )
     }
 
@@ -3415,10 +3729,12 @@ impl MusicApp {
                 _ => None,
             })
             .unwrap_or_else(|| self.accent());
-        let background = super::motion::themed_color(
+        let background = self.glass_color(
             ctx,
             Color32::from_rgb(250, 249, 248).lerp_to_gamma(color, 0.08),
             Color32::from_rgb(21, 22, 25).lerp_to_gamma(color, 0.24),
+            3,
+            3,
         );
         super::motion::smooth_color(ctx, egui::Id::new("cover-background"), background)
     }
@@ -3428,7 +3744,7 @@ impl MusicApp {
         // Delay expanded content until it fits; do not let text force the
         // animated panel beyond its requested width.
         let compact = compact || width < 190.0;
-        let fill = Self::sidebar_background(ctx);
+        let fill = self.sidebar_background(ctx);
         egui::SidePanel::left("sidebar")
             .exact_width(width)
             .resizable(false)
@@ -3722,7 +4038,7 @@ impl MusicApp {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
+                    .fill(self.main_panel_fill(ctx))
                     .inner_margin(24),
             )
             .show(ctx, |ui| {
@@ -4394,10 +4710,12 @@ impl MusicApp {
             .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(super::motion::themed_color(
+                    .fill(self.glass_color(
                         ctx,
                         Color32::from_rgb(243, 243, 247),
                         Color32::from_rgb(20, 20, 23),
+                        3,
+                        3,
                     ))
                     .inner_margin(12),
             )
@@ -5132,7 +5450,7 @@ impl MusicApp {
                 .width_range(280.0..=400.0)
                 .frame(
                     Frame::new()
-                        .fill(ctx.style().visuals.window_fill)
+                        .fill(self.side_panel_fill(ctx))
                         .inner_margin(14),
                 )
                 .show(ctx, |ui| self.playing_details(ui));
@@ -5480,7 +5798,12 @@ impl MusicApp {
 }
 
 impl eframe::App for MusicApp {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // Fade low wallpaper opacity toward the theme background instead of the dark default clear color.
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         super::motion::configure(ctx, self.preferences.animation_mode);
         self.refresh_system_appearance(ctx);
         super::motion::update_theme(ctx);
@@ -5508,12 +5831,54 @@ impl eframe::App for MusicApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.process_events(ctx);
+        if self.appearance_open {
+            let dropped: Vec<PathBuf> = ctx.input(|input| {
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|file| file.path.clone())
+                    .collect()
+            });
+            for path in dropped {
+                if path.is_dir() {
+                    self.import_wallpaper_path(path, ctx);
+                }
+            }
+        }
         self.check_daily_date(ctx);
         self.update_media();
         self.update_desktop(ctx);
         self.show_mini_player(ctx);
+        if self.session.is_some() {
+            let wallpapers_dir = self.vault.wallpapers_dir();
+            let assets = self.wallpaper_assets.clone();
+            let folder = self.preferences.wallpaper.clone();
+            self.wallpaper
+                .sync(ctx, frame, &folder, &wallpapers_dir, assets.as_deref());
+            let screen = ctx.screen_rect();
+            let pointer = ctx.input(|input| input.pointer.hover_pos());
+            let levels = self
+                .media
+                .as_ref()
+                .map(Media::spectrum)
+                .unwrap_or([0.0; fnmusic::spectrum::BANDS]);
+            self.wallpaper.render(
+                ctx,
+                frame,
+                self.preferences.wallpaper_motion,
+                self.preferences.wallpaper_speed,
+                &levels,
+                pointer,
+                screen,
+            );
+            if self.wallpaper.visible() {
+                self.wallpaper
+                    .paint(ctx, screen, self.preferences.wallpaper_opacity);
+            }
+        }
         self.title_bar(ctx);
-        self.appearance_window(ctx);
+        self.appearance_window(ctx, frame);
         self.switcher_window(ctx);
         self.failures_window(ctx);
         self.update_window(ctx);
@@ -5624,7 +5989,7 @@ impl MusicApp {
         let background = if self.lyrics_detail {
             self.detail_background(ctx)
         } else {
-            ctx.style().visuals.panel_fill
+            self.main_panel_fill(ctx)
         };
         if library && ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
         {
@@ -6166,6 +6531,33 @@ fn scrub_position(rect: egui::Rect, pointer: f32, duration: u64) -> u64 {
 fn clock(ms: u64) -> String {
     let seconds = ms / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn copy_wallpaper_dir(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_wallpaper_dir(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn unique_wallpaper_name(directory: &std::path::Path, name: &str) -> String {
+    let base = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let base = if base.is_empty() { "壁纸" } else { base };
+    let mut candidate = base.to_owned();
+    let mut index = 2;
+    while directory.join(&candidate).exists() {
+        candidate = format!("{base} ({index})");
+        index += 1;
+    }
+    candidate
 }
 
 #[cfg(test)]

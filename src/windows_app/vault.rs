@@ -97,6 +97,10 @@ pub struct Preferences {
     pub close_to_tray: bool,
     pub color_mode: ColorMode,
     pub accent: Accent,
+    pub wallpaper: String,
+    pub wallpaper_motion: bool,
+    pub wallpaper_speed: f32,
+    pub wallpaper_opacity: f32,
 }
 
 impl Default for Preferences {
@@ -112,6 +116,10 @@ impl Default for Preferences {
             close_to_tray: true,
             color_mode: ColorMode::System,
             accent: Accent::Red,
+            wallpaper: String::new(),
+            wallpaper_motion: true,
+            wallpaper_speed: 1.0,
+            wallpaper_opacity: 1.0,
         }
     }
 }
@@ -204,6 +212,10 @@ impl Vault {
 
     pub fn updates(&self) -> PathBuf {
         self.root.join("updates")
+    }
+
+    pub fn wallpapers_dir(&self) -> PathBuf {
+        self.root.join("wallpapers")
     }
 
     pub fn load(&self) -> Result<Option<Credentials>> {

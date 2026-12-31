@@ -13,6 +13,7 @@ mod spectrum;
 mod track_table;
 mod updater;
 mod vault;
+mod wallpaper;
 mod widgets;
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, ViewportBuilder};

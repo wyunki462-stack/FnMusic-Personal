@@ -9,6 +9,8 @@
 > 3. **滚动条优化**：加粗、提高对比度，并在列表右侧预留滚动条专属空隙，不再与每行末尾的「⋯」按钮重叠。
 > 4. **全局快捷键 Ctrl+P 暂停／播放**：全局注册 Ctrl+P（窗口在后台或最小化到托盘时也能用），应用内也支持 Ctrl+P 作为空格键的等效快捷键。
 > 5. `build.rs`：未安装 Windows SDK 的 `rc.exe` 时回退到 MinGW `windres` 编译图标资源，方便无 SDK 环境构建。
+6. **Wallpaper Engine 壁纸背景**：外观设置新增「背景壁纸（Wallpaper Engine）」，支持导入文件夹、切换、删除壁纸与列表滚动；基于本地修改的 apolline-scene 原生渲染 scene 场景，也支持 video 视频壁纸（视频播放依赖 PATH 中的 ffmpeg.exe 或 ffmpeg.cmd，可用 FNMUSIC_FFMPEG 指定路径）；支持开启动效开关、播放速度滑块和壁纸透明度滑块。
+7. **上一首逻辑**：无论当前播放进度在第几秒，点击上一首直接切到当前歌单的上一首；当前是第一首时跳到歌单最后一首（单曲循环下同样生效）。
 >
 > 原项目版权归原作者所有；本修改版同样以 MIT License 发布，详见 [LICENSE](LICENSE)。
 
@@ -39,6 +41,17 @@ Windows 媒体面板和键盘媒体键可控制播放／暂停、上一首、下
 退出并重新启动应用后，队列、位置和音量会按服务器和账号恢复，等待手动开始播放。默认数据目录为 `%LOCALAPPDATA%\FnMusic`，其中会话文件使用当前 Windows 用户的 DPAPI 加密。退出登录会清除会话凭证和该授权窗口的浏览数据，并清除系统媒体信息。
 
 FN Connect 连接使用官方公开网关解析 HTTPS 中继地址，NAS 必须已启用 FN Connect 且在线，并能通过中继访问飞牛音乐。仅 FN ID 发送给网关；账号授权和音乐请求都发往 NAS 的中继入口。当前使用 HTTPS 中继，不包含官方客户端的 P2P 通道或自动切换直连；速率和可用性受 FN Connect 服务限制。重启时重新解析中继地址，播放记录按 FN ID 与账号保存。
+
+## 背景壁纸（Wallpaper Engine）
+
+在账户菜单 →「外观与主题色」→「背景壁纸（Wallpaper Engine）」中：
+
+- 「打开壁纸文件夹」打开本地壁纸库目录（默认 `%LOCALAPPDATA%\FnMusic\wallpapers`）。
+- 「添加壁纸」选择 Wallpaper Engine 壁纸文件夹（根目录需含 `project.json`），支持 scene 场景与 video 视频壁纸；也可把文件夹直接拖到外观窗口。
+- 列表每项独占一行，支持滚动；点「删除壁纸」删除当前选中的壁纸文件夹。
+- 支持开启动效（暂停场景动画或视频）、播放速度 0.1x–3.0x、壁纸透明度 0%–100%。
+- 视频壁纸通过 ffmpeg 解码循环播放，默认 1920×1080 输出；需要系统 PATH 中有 `ffmpeg.exe` 或 `ffmpeg.cmd`，也可设置环境变量 `FNMUSIC_FFMPEG` 指向 ffmpeg 可执行文件。
+- 场景壁纸由本地修改版 apolline-scene 渲染；Dome 4k 等复杂场景会跳过不支持的效果/粒子层，以保证主体画面与人物正常显示。
 
 ## 从源码构建
 

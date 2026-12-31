@@ -180,17 +180,13 @@ impl Queue {
         let Some(cursor) = self.cursor() else {
             return false;
         };
-        if self.position_ms < 3_000 {
-            if let Some(previous) = cursor.checked_sub(1) {
-                self.select(self.order[previous]);
-                return true;
-            }
-            if self.repeat == Repeat::All
-                && let Some(&last) = self.order.last()
-            {
-                self.select(last);
-                return true;
-            }
+        if let Some(previous) = cursor.checked_sub(1) {
+            self.select(self.order[previous]);
+            return true;
+        }
+        if let Some(&last) = self.order.last() {
+            self.select(last);
+            return true;
         }
         self.position_ms = 0;
         false
@@ -456,5 +452,33 @@ mod tests {
         queue.repeat = Repeat::One;
         assert!(queue.next(true));
         assert_eq!(queue.current().unwrap().id, "a");
+    }
+
+    #[test]
+    fn previous_moves_to_previous_track_regardless_of_position_and_wraps() {
+        let tracks: Vec<Track> = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| Track {
+                id: id.into(),
+                duration_ms: 300_000,
+                ..Track::default()
+            })
+            .collect();
+        let mut queue = Queue::default();
+        queue.replace(tracks, 1);
+        queue.position_ms = 120_000;
+        assert!(queue.previous());
+        assert_eq!(queue.current().unwrap().id, "a");
+        assert_eq!(queue.position_ms, 0);
+        // At the first track, Previous jumps straight to the last track.
+        queue.position_ms = 95_000;
+        assert!(queue.previous());
+        assert_eq!(queue.current().unwrap().id, "c");
+        assert_eq!(queue.position_ms, 0);
+        // Works even when repeat-one is active.
+        queue.repeat = Repeat::One;
+        queue.position_ms = 150_000;
+        assert!(queue.previous());
+        assert_eq!(queue.current().unwrap().id, "b");
     }
 }

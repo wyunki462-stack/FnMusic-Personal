@@ -1,6 +1,6 @@
 [package]
 name = "fnmusic"
-version = "0.2.14"
+version = "0.2.15"
 edition = "2024"
 license = "MIT"
 
@@ -20,6 +20,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 url = { version = "2", features = ["serde"] }
+apolline-scene = "0.2.0"
+rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 semver = "1"
@@ -35,3 +37,6 @@ wry = { version = "0.50", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+[patch.crates-io]
+apolline-scene = { path = "vendor/apolline-scene" }
