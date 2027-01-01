@@ -101,6 +101,7 @@ pub struct Preferences {
     pub wallpaper_motion: bool,
     pub wallpaper_speed: f32,
     pub wallpaper_opacity: f32,
+    pub audio_output: String,
 }
 
 impl Default for Preferences {
@@ -120,6 +121,7 @@ impl Default for Preferences {
             wallpaper_motion: true,
             wallpaper_speed: 1.0,
             wallpaper_opacity: 1.0,
+            audio_output: String::new(),
         }
     }
 }
@@ -458,6 +460,7 @@ mod tests {
         assert!(preferences.show_spectrum);
         assert_eq!(preferences.color_mode, super::ColorMode::System);
         assert_eq!(preferences.accent, super::Accent::Red);
+        assert!(preferences.audio_output.is_empty());
     }
 
     #[test]

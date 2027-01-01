@@ -20,7 +20,10 @@ use reqwest::{
     blocking::{Client, Response},
     header::{CONTENT_RANGE, RANGE},
 };
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{
+    Decoder, DeviceTrait, OutputStream, OutputStreamBuilder, Sink, Source, cpal,
+    cpal::traits::HostTrait,
+};
 
 #[derive(Clone)]
 struct MixTarget {
@@ -31,11 +34,48 @@ struct MixTarget {
 }
 
 struct Endpoint {
+    device: String,
     _stream: OutputStream,
     target: MixTarget,
 }
 
-type SharedOutput = Arc<Mutex<Option<Endpoint>>>;
+#[derive(Default)]
+struct OutputState {
+    endpoint: Mutex<Option<Endpoint>>,
+    device: Mutex<String>,
+}
+
+type SharedOutput = Arc<OutputState>;
+
+impl OutputState {
+    fn desired_device(&self) -> String {
+        self.device
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn set_device(&self, device: &str) {
+        *self.device.lock().unwrap_or_else(|error| error.into_inner()) = device.trim().to_owned();
+    }
+}
+
+/// 列出本机可用的声音输出设备名称（按设备友好名称去重）。
+pub fn output_devices() -> Vec<String> {
+    let Ok(devices) = cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for device in devices {
+        if let Ok(name) = device.name() {
+            let name = name.trim().to_owned();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
 
 #[derive(Default)]
 struct StartGate {
@@ -212,7 +252,23 @@ pub struct Media {
 
 impl Media {
     pub fn open(address: &str, volume: f32) -> io::Result<Self> {
-        Self::open_using(address, volume, SharedOutput::default(), None)
+        Self::open_with_device(address, volume, "")
+    }
+
+    pub fn open_with_device(
+        address: &str,
+        volume: f32,
+        output_device: &str,
+    ) -> io::Result<Self> {
+        let output = SharedOutput::default();
+        output.set_device(output_device);
+        Self::open_using(address, volume, output, None)
+    }
+
+    /// 切换当前播放实例的声音输出设备，并从当前位置继续播放。
+    pub fn set_output_device(&self, output_device: &str) {
+        self.output.set_device(output_device);
+        self.state.device_failed.store(true, Relaxed);
     }
 
     pub fn prepare(&self, address: &str, volume: f32, gapless: bool) -> io::Result<Self> {
@@ -358,18 +414,38 @@ impl Drop for Media {
 }
 
 fn open_output(output: &SharedOutput) -> io::Result<MixTarget> {
-    let mut endpoint = output.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(endpoint) = endpoint
-        .as_ref()
-        .filter(|endpoint| !endpoint.target.failed.load(Relaxed))
+    let desired = output.desired_device();
+    let mut endpoint = output
+        .endpoint
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(endpoint) = endpoint.as_ref()
+        && endpoint.device == desired
+        && !endpoint.target.failed.load(Relaxed)
     {
         return Ok(endpoint.target.clone());
     }
     endpoint.take();
     let failed = Arc::new(AtomicBool::new(false));
     let callback_failed = failed.clone();
-    let mut stream = OutputStreamBuilder::from_default_device()
-        .map_err(|error| io::Error::other(format!("获取音频设备失败：{error}")))?
+    let builder = if desired.is_empty() {
+        OutputStreamBuilder::from_default_device()
+            .map_err(|error| io::Error::other(format!("获取音频设备失败：{error}")))?
+    } else {
+        let device = cpal::default_host()
+            .output_devices()
+            .map_err(|error| io::Error::other(format!("枚举音频设备失败：{error}")))?
+            .find(|device| {
+                device
+                    .name()
+                    .ok()
+                    .is_some_and(|name| name.trim() == desired)
+            })
+            .ok_or_else(|| io::Error::other(format!("找不到音频设备：{desired}")))?;
+        OutputStreamBuilder::from_device(device)
+            .map_err(|error| io::Error::other(format!("获取音频设备失败：{error}")))?
+    };
+    let mut stream = builder
         .with_error_callback(move |_| {
             callback_failed.store(true, Relaxed);
         })
@@ -383,6 +459,7 @@ fn open_output(output: &SharedOutput) -> io::Result<MixTarget> {
         failed,
     };
     *endpoint = Some(Endpoint {
+        device: desired,
         _stream: stream,
         target: target.clone(),
     });
@@ -403,7 +480,7 @@ fn recover_output(state: &State, output: &SharedOutput) -> io::Result<MixTarget>
         thread::sleep(Duration::from_millis(100));
     }
     Err(io::Error::other(format!(
-        "音频设备重连失败，请检查系统默认输出设备：{}",
+        "音频设备重连失败，请检查所选声音输出设备：{}",
         last_error.unwrap()
     )))
 }
@@ -1468,4 +1545,52 @@ mod tests {
         });
         (runtime, addressed)
     }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "diagnostic: switches real audio output devices"]
+    fn diagnostic_output_devices() {
+        let devices = output_devices();
+        println!("OUTPUT_DEVICES={devices:?}");
+        assert!(!devices.is_empty());
+        let chosen = devices[0].clone();
+        let (_runtime, address) = wav_server();
+        let media = Media::open_with_device(address.as_str(), 0.0, &chosen).unwrap();
+        media.set_playing(true).unwrap();
+        let wait_until = |label: &str, ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !ready() {
+                if let Some(MediaEvent::Failed(reason)) = media.event() {
+                    panic!("{label} failed: {reason}");
+                }
+                assert!(Instant::now() < deadline, "{label} timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+            println!("{label} ok at {:?}ms", media.position());
+        };
+        wait_until("explicit device starts", &|| {
+            media.position().is_some_and(|position| position >= 200)
+        });
+        let first_sink = media.state.sink().unwrap();
+        media.set_output_device("");
+        wait_until("switch to system default", &|| {
+            media
+                .state
+                .sink()
+                .is_some_and(|sink| !Arc::ptr_eq(&first_sink, &sink))
+                && !media.buffering()
+                && media.position().is_some()
+        });
+        let second_sink = media.state.sink().unwrap();
+        media.set_output_device(&chosen);
+        wait_until("switch back to explicit device", &|| {
+            media
+                .state
+                .sink()
+                .is_some_and(|sink| !Arc::ptr_eq(&second_sink, &sink))
+                && !media.buffering()
+                && media.position().is_some()
+        });
+    }
+
 }

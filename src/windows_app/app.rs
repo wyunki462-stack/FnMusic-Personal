@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 use fnmusic::{
     api::{self, Api, Credentials, Error, Session},
+    audio,
     library::{self, Collection, Kind, Listing, Page, Track},
     playback::{self, LyricLine, Queue, Repeat},
     recommendation,
@@ -300,6 +301,7 @@ pub struct MusicApp {
     sidebar_follow: LyricFollow,
     sleep_timer: SleepTimer,
     locate_queue: bool,
+    audio_outputs: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1323,6 +1325,7 @@ impl MusicApp {
                 self.set_mini_player_visible(!self.preferences.mini_player.visible);
                 ui.close_menu();
             }
+            self.output_device_menu(ui);
             self.sleep_menu(ui);
             ui.separator();
             let update_description = if self.update.phase == UpdatePhase::Checking {
@@ -1798,6 +1801,7 @@ impl MusicApp {
         let (send, receive) = mpsc::channel();
         let now = Instant::now();
         let preferences = vault.preferences();
+        let audio_outputs = audio::output_devices();
         let wallpaper_entries = super::wallpaper::scan_wallpapers(&vault.wallpapers_dir());
         let wallpaper_assets = super::wallpaper::find_wallpaper_engine_assets();
         let mut app = Self {
@@ -1811,6 +1815,7 @@ impl MusicApp {
             desktop: None,
             close_to_tray: preferences.close_to_tray,
             preferences: preferences.clone(),
+            audio_outputs,
             last_system_theme: None,
             appearance_open: false,
             wallpaper: super::wallpaper::Wallpaper::default(),
@@ -2893,7 +2898,11 @@ impl MusicApp {
             &track.format,
             self.playback_quality.parameter(),
         );
-        match Media::open(&address, self.queue.volume) {
+        match Media::open_with_device(
+            &address,
+            self.queue.volume,
+            &self.preferences.audio_output,
+        ) {
             Ok(media) => {
                 media.set_spectrum_enabled(
                     self.preferences.show_spectrum
@@ -2918,7 +2927,7 @@ impl MusicApp {
                 "歌曲播放失败"
             },
             if device {
-                "请检查耳机或系统默认输出设备。"
+                "请检查耳机或所选声音输出设备。"
             } else {
                 "暂时无法读取或播放这首歌曲，请重试。"
             },
@@ -3101,6 +3110,96 @@ impl MusicApp {
         self.panel = Panel::Queue;
         self.locate_queue = true;
         self.last_lyric = None;
+        ctx.request_repaint();
+    }
+
+    fn output_device_menu(&mut self, ui: &mut egui::Ui) {
+        widgets::submenu(ui, Icon::Volume, "声音输出设备", |ui| {
+            widgets::menu(ui, "声音输出设备");
+            let current = if self.preferences.audio_output.is_empty() {
+                "跟随系统默认".to_owned()
+            } else {
+                self.preferences.audio_output.clone()
+            };
+            widgets::status(ui, Icon::Volume, "当前输出", &current);
+            if widgets::action(
+                ui,
+                Icon::Monitor,
+                "跟随系统默认",
+                Some("和其他应用共用 Windows 默认输出"),
+                widgets::Row::Selected(self.preferences.audio_output.is_empty()),
+            )
+            .clicked()
+            {
+                self.set_audio_output("", ui.ctx());
+                ui.close_menu();
+            }
+            let devices = self.audio_outputs.clone();
+            if devices.is_empty() {
+                widgets::status(ui, Icon::Volume, "未检测到输出设备", "请检查 Windows 声音设置");
+            }
+            for name in devices {
+                let selected = self.preferences.audio_output == name;
+                if widgets::action(
+                    ui,
+                    Icon::Volume,
+                    &name,
+                    None,
+                    widgets::Row::Selected(selected),
+                )
+                .clicked()
+                {
+                    self.set_audio_output(&name, ui.ctx());
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            if widgets::action(
+                ui,
+                Icon::Refresh,
+                "刷新设备列表",
+                Some("重新检测已连接的声音输出设备"),
+                widgets::Row::Action,
+            )
+            .clicked()
+            {
+                self.audio_outputs = audio::output_devices();
+            }
+        });
+    }
+
+    fn set_audio_output(&mut self, output_device: &str, ctx: &egui::Context) {
+        let device = output_device.trim().to_owned();
+        if self.preferences.audio_output == device {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.preferences.audio_output, device.clone());
+        if self.vault.save_preferences(&self.preferences).is_err() {
+            self.preferences.audio_output = previous;
+            self.notifications.error(
+                "设置保存失败",
+                "声音输出设置未能保存。",
+                "声音输出设置保存失败",
+                None,
+            );
+            return;
+        }
+        self.cancel_preload();
+        if let Some(fading) = self.fading_track.take() {
+            self.relay.release(&fading.address);
+            if let Some(media) = &self.media {
+                media.set_gain(1.0);
+            }
+        }
+        if let Some(media) = &self.media {
+            media.set_output_device(&device);
+        }
+        let label = if device.is_empty() {
+            "跟随系统默认".to_owned()
+        } else {
+            device
+        };
+        self.notice = Some(format!("声音输出已切换到 {label}"));
         ctx.request_repaint();
     }
 
