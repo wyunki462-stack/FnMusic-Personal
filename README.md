@@ -12,6 +12,7 @@
 > 6. **Wallpaper Engine 壁纸背景**：外观设置新增「背景壁纸（Wallpaper Engine）」，支持导入文件夹、切换、删除壁纸与列表滚动；基于本地修改的 apolline-scene 原生渲染 scene 场景，也支持 video 视频壁纸（视频播放依赖 PATH 中的 ffmpeg.exe 或 ffmpeg.cmd，可用 FNMUSIC_FFMPEG 指定路径）；支持开启动效开关、播放速度滑块和壁纸透明度滑块。
 > 7. **上一首逻辑**：无论当前播放进度在第几秒，点击上一首直接切到当前歌单的上一首；当前是第一首时跳到歌单最后一首（单曲循环下同样生效）。
 > 8. **独立声音输出设备**：账户菜单 →「声音输出设备」可为 FnMusic 单独选择输出设备（或跟随系统默认），与系统、浏览器、游戏等其他声音互不影响；切换后当前歌曲从原进度继续播放，选择会保存，并支持刷新设备列表。
+> 9. **NAS 地址自动切换脚本**：`scripts/net-switch/nas_host_watch.ps1` 按有线/备用地址自动维护 `wyunki-nas.asia` 的 hosts 映射；采用连续 3 次探测防抖（1000ms 超时），切换地址时只更新 hosts 并刷新 DNS，不再强制关闭或重启 FnMusic。
 >
 > 原项目版权归原作者所有；本修改版同样以 MIT License 发布，详见 [LICENSE](LICENSE)。
 
