@@ -204,7 +204,21 @@ impl Wallpaper {
             self.error = Some("OpenGL 上下文不可用".into());
             return;
         };
-        match load_project(&path, assets, &gl) {
+        let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            load_project(&path, assets, &gl)
+        }));
+        let loaded = match loaded {
+            Ok(result) => result,
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                crate::windows_app::log_line(
+                    "panic.log",
+                    &format!("[wallpaper] load_project panic: {message}"),
+                );
+                Err(format!("场景加载器内部错误：{message}"))
+            }
+        };
+        match loaded {
             Ok((renderer, script)) => {
                 let mut renderer = renderer;
                 if let Some(stage) = script {
@@ -398,48 +412,92 @@ impl Wallpaper {
             ]
         });
         self.pointer = target_pointer;
-        let surface = self.surface.as_ref().expect("checked above");
-        let renderer = self.renderer.as_mut().expect("checked above");
-        let needs = renderer.needs();
-        if needs.pointer {
-            renderer.follow(self.pointer, if motion { real_dt } else { 0.0 });
-        }
-        if needs.daytime {
-            renderer.set_daytime(local_day_fraction());
-        }
-        if needs.audio {
-            let mut bins = [0.0f32; 64];
-            for (index, bin) in bins.iter_mut().enumerate() {
-                let start = index * spectrum.len() / 64;
-                let end = ((index + 1) * spectrum.len() / 64).max(start + 1).min(spectrum.len());
-                let peak = spectrum[start..end]
-                    .iter()
-                    .copied()
-                    .fold(0.0f32, f32::max);
-                *bin = peak.clamp(0.0, 1.0);
-            }
-            renderer.set_spectrum(&bins, &bins);
-        }
-        let animated = renderer.animated();
-        let width = surface.width;
-        let height = surface.height;
+        let pointer_value = self.pointer;
+        let mut previous_viewport = [0i32; 4];
         unsafe {
-            let mut previous_viewport = [0i32; 4];
             gl.get_parameter_i32_slice(glow::VIEWPORT, &mut previous_viewport);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(surface.framebuffer));
-            gl.viewport(0, 0, width as i32, height as i32);
-            renderer.animate(&gl, time, delta);
-            renderer.draw_timed(&gl, (width, height), Fit::Cover, time, delta);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            gl.viewport(
-                previous_viewport[0],
-                previous_viewport[1],
-                previous_viewport[2],
-                previous_viewport[3],
-            );
         }
-        if motion && animated {
-            ctx.request_repaint_after(Duration::from_millis(33));
+        let outcome = {
+            let Some(surface) = self.surface.as_ref() else {
+                return;
+            };
+            let Some(renderer) = self.renderer.as_mut() else {
+                return;
+            };
+            let width = surface.width;
+            let height = surface.height;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let needs = renderer.needs();
+                if needs.pointer {
+                    renderer.follow(pointer_value, if motion { real_dt } else { 0.0 });
+                }
+                if needs.daytime {
+                    renderer.set_daytime(local_day_fraction());
+                }
+                if needs.audio {
+                    let mut bins = [0.0f32; 64];
+                    for (index, bin) in bins.iter_mut().enumerate() {
+                        let start = index * spectrum.len() / 64;
+                        let end = ((index + 1) * spectrum.len() / 64)
+                            .max(start + 1)
+                            .min(spectrum.len());
+                        let peak = spectrum[start..end]
+                            .iter()
+                            .copied()
+                            .fold(0.0f32, f32::max);
+                        *bin = peak.clamp(0.0, 1.0);
+                    }
+                    renderer.set_spectrum(&bins, &bins);
+                }
+                let animated = renderer.animated();
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(surface.framebuffer));
+                    gl.viewport(0, 0, width as i32, height as i32);
+                    renderer.animate(&gl, time, delta);
+                    renderer.draw_timed(&gl, (width, height), Fit::Cover, time, delta);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    gl.viewport(
+                        previous_viewport[0],
+                        previous_viewport[1],
+                        previous_viewport[2],
+                        previous_viewport[3],
+                    );
+                }
+                animated
+            }))
+        };
+        match outcome {
+            Ok(animated) => {
+                if motion && animated {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
+            }
+            Err(payload) => {
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    gl.viewport(
+                        previous_viewport[0],
+                        previous_viewport[1],
+                        previous_viewport[2],
+                        previous_viewport[3],
+                    );
+                }
+                let message = panic_message(payload.as_ref());
+                crate::windows_app::log_line(
+                    "panic.log",
+                    &format!("[wallpaper] render_scene panic: {message}"),
+                );
+                if let Some(renderer) = self.renderer.take() {
+                    if let Some(gl) = frame.gl() {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                            renderer.delete(gl);
+                        }));
+                    }
+                }
+                self.warning = Some(
+                    "壁纸渲染异常，已停止显示该壁纸，可切换到其他壁纸或选择“不使用”。".into(),
+                );
+            }
         }
     }
 
@@ -471,6 +529,16 @@ impl Wallpaper {
             let uv = Rect::from_min_max(pos2(u0, v0), pos2(u1, v1));
             painter.image(preview.texture.id(), screen, uv, tint);
         }
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "non-string panic payload".into()
     }
 }
 

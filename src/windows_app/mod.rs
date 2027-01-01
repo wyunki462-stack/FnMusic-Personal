@@ -18,7 +18,64 @@ mod widgets;
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, ViewportBuilder};
 
+pub fn log_line(file: &str, text: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("FNMUSIC_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA").map(|root| std::path::PathBuf::from(root).join("FnMusic"))
+        });
+    let Some(dir) = dir else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut handle) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(file))
+    {
+        let _ = writeln!(handle, "{text}");
+    }
+}
+
+fn install_panic_logger() {
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed").to_owned();
+        let location = info
+            .location()
+            .map(|location| format!("{}:{}:{}", location.file(), location.line(), location.column()))
+            .unwrap_or_else(|| "unknown".into());
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|message| (*message).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".into());
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let line = format!(
+            "[{timestamp}] PANIC thread={name} at {location}: {message}\n{backtrace}\n"
+        );
+        log_line("panic.log", &line);
+    }));
+}
+
 pub fn run() -> eframe::Result {
+    install_panic_logger();
+    log_line(
+        "lifecycle.log",
+        &format!(
+            "[{}] start pid={} version={}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0),
+            std::process::id(),
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
     if updater::handle_command()
         .map_err(|error| eframe::Error::AppCreation(Box::new(std::io::Error::other(error))))?
     {
@@ -45,7 +102,7 @@ pub fn run() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "飞牛音乐 · FnMusic",
         options,
         Box::new(move |context| {
@@ -59,7 +116,23 @@ pub fn run() -> eframe::Result {
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    log_line(
+        "lifecycle.log",
+        &format!(
+            "[{}] exit pid={} result={}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0),
+            std::process::id(),
+            match &result {
+                Ok(()) => "ok".to_owned(),
+                Err(error) => format!("err: {error}"),
+            }
+        ),
+    );
+    result
 }
 
 fn install_chinese_fonts(ctx: &egui::Context) {
