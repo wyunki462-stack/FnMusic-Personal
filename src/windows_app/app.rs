@@ -5554,6 +5554,9 @@ impl MusicApp {
                 )
                 .show(ctx, |ui| self.playing_details(ui));
         } else {
+            let max_height = (ctx.screen_rect().height() - 178.0).max(220.0);
+            let width = (ctx.screen_rect().width() * 0.36).clamp(380.0, 460.0);
+            let height = max_height.min(560.0);
             egui::Window::new(if self.panel == Panel::Queue {
                 "播放列表"
             } else {
@@ -5563,9 +5566,8 @@ impl MusicApp {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(320.0)
-            .default_height(460.0)
-            .max_height((ctx.screen_rect().height() - 178.0).max(220.0))
+            .fixed_size([width, height])
+            .max_height(max_height)
             .frame(
                 Frame::window(&ctx.style())
                     .corner_radius(16)
@@ -5665,17 +5667,10 @@ impl MusicApp {
             Move(usize, isize),
         }
         let mut action = None;
-        let mut area = egui::ScrollArea::vertical().id_salt("queue_rows");
-        if std::mem::take(&mut self.locate_queue) {
-            let cursor = self
-                .queue
-                .entries()
-                .position(|(_, _, current)| current)
-                .unwrap_or(0);
-            area = area.vertical_scroll_offset(
-                (cursor as f32 * ROW_HEIGHT - ui.available_height() * 0.4).max(0.0),
-            );
-        }
+        let locate = std::mem::take(&mut self.locate_queue);
+        let area = egui::ScrollArea::vertical()
+            .id_salt("queue_rows")
+            .auto_shrink([false, false]);
         area.show(ui, |ui| {
             ui.set_width((ui.available_width() - 10.0).max(0.0));
             let origin = ui.next_widget_position();
@@ -5703,6 +5698,9 @@ impl MusicApp {
                     Vec2::new(ui.available_width(), ROW_HEIGHT),
                     egui::Sense::hover(),
                 );
+                if locate && current {
+                    ui.scroll_to_rect(target, Some(Align::Center));
+                }
                 if !ui.is_rect_visible(target) {
                     continue;
                 }

@@ -24,7 +24,7 @@ use windows::{
     Storage::Streams::{IRandomAccessStream, RandomAccessStreamReference},
     Win32::{
         Foundation::{
-            CloseHandle, E_OUTOFMEMORY, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0, WPARAM,
+            CloseHandle, E_OUTOFMEMORY, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM,
         },
         Graphics::{
             Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
@@ -55,14 +55,16 @@ use windows::{
                 MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_P,
             },
             Shell::{
-                FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, PropertiesSystem::IPropertyStore,
-                SHCreateMemStream, SHGetKnownFolderPath, SHStrDupW,
-                SetCurrentProcessExplicitAppUserModelID, ShellLink,
+                DefSubclassProc, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT,
+                PropertiesSystem::IPropertyStore, RemoveWindowSubclass, SHCreateMemStream,
+                SHGetKnownFolderPath, SHStrDupW, SetCurrentProcessExplicitAppUserModelID,
+                SetWindowSubclass, ShellLink,
             },
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, GetMessageW, GetWindowRect, IsIconic, IsWindowVisible,
-                IsZoomed, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
-                WM_HOTKEY, WM_PAINT, WM_QUIT,
+                AllowSetForegroundWindow, GetMessageW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
+                HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic,
+                IsWindowVisible, IsZoomed, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
+                PostThreadMessageW, WM_HOTKEY, WM_NCHITTEST, WM_PAINT, WM_QUIT,
             },
         },
     },
@@ -72,6 +74,48 @@ use windows::{
 use fnmusic::library::Track;
 
 const APP_ID: PCWSTR = w!("KlousCan.FnMusic");
+const RESIZE_SUBCLASS_ID: usize = 0x464E_5253; // "FNRs"
+
+unsafe extern "system" fn resize_subclass(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCHITTEST
+        && !unsafe { IsZoomed(hwnd) }.as_bool()
+        && !unsafe { IsIconic(hwnd) }.as_bool()
+    {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+            let cursor_x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+            let cursor_y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+            let border = (6 * dpi / 96).max(4) as i32;
+            let left = cursor_x - rect.left < border;
+            let right = rect.right - cursor_x <= border;
+            let top = cursor_y - rect.top < border;
+            let bottom = rect.bottom - cursor_y <= border;
+            let hit = match (left, right, top, bottom) {
+                (true, _, true, _) => HTTOPLEFT,
+                (true, _, _, true) => HTBOTTOMLEFT,
+                (_, true, true, _) => HTTOPRIGHT,
+                (_, true, _, true) => HTBOTTOMRIGHT,
+                (true, _, _, _) => HTLEFT,
+                (_, true, _, _) => HTRIGHT,
+                (_, _, true, _) => HTTOP,
+                (_, _, _, true) => HTBOTTOM,
+                _ => 0,
+            };
+            if hit != 0 {
+                return LRESULT(hit as isize);
+            }
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
 
 pub fn register_shell_identity() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let programs = unsafe {
@@ -385,6 +429,7 @@ pub(super) fn set_rounded_region(hwnd: HWND, width: i32, height: i32, diameter: 
 }
 
 pub struct Desktop {
+    hwnd: HWND,
     corners: WindowCorners,
     wake: Option<BackgroundWake>,
     tray: Option<TrayIcon>,
@@ -514,8 +559,12 @@ impl Desktop {
                 None
             }
         };
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(resize_subclass), RESIZE_SUBCLASS_ID, 0);
+        }
         (
             Self {
+                hwnd,
                 corners: WindowCorners::new(hwnd),
                 wake: background_wake,
                 tray,
@@ -581,6 +630,9 @@ impl Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        unsafe {
+            let _ = RemoveWindowSubclass(self.hwnd, Some(resize_subclass), RESIZE_SUBCLASS_ID);
+        }
         MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
         TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
     }
